@@ -1,0 +1,9 @@
+{
+  "listenAddr": ":8083",
+  "ecurlPath": "C:\\Lautrec\\cv40\\bin\\ecurl.exe",
+  "sessionRoot": "C:\\ProgramData\\Enciris\\Sessions",
+  "scratchRoot": "C:\\ProgramData\\Enciris\\Scratch",
+  "hdmiOutPath": "cv40:/0/hdmi-out/0",
+  "canvasId": 0,
+  "framerate": 59.94
+}
