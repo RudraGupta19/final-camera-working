@@ -4,7 +4,7 @@ project(edlife_ccu_frontend LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "edlife_ccu_frontend")
+set(BINARY_NAME "enciris_app")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.

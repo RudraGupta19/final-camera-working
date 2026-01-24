@@ -1,5 +1,5 @@
 {
-  "listenAddr": ":8083",
+  "listenAddr": ":8084",
   "ecurlPath": "C:\\Lautrec\\cv40\\bin\\ecurl.exe",
   "sessionRoot": "C:\\ProgramData\\Enciris\\Sessions",
   "scratchRoot": "C:\\ProgramData\\Enciris\\Scratch",

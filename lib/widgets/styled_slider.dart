@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 class StyledSlider extends StatelessWidget {
   final double value;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeEnd;
   final double min;
   final double max;
   final int? divisions;
@@ -13,6 +14,7 @@ class StyledSlider extends StatelessWidget {
     super.key,
     required this.value,
     required this.onChanged,
+    this.onChangeEnd,
     this.min = 0,
     this.max = 100,
     this.divisions,
@@ -27,7 +29,7 @@ class StyledSlider extends StatelessWidget {
       height: size.height,
       child: Stack(
         children: [
-          Positioned.fill(child: CustomPaint(painter: _SliderPainter(value: value, min: min, max: max))),
+          Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _SliderPainter(value: value, min: min, max: max)))),
           Positioned(
             left: size.width * (640.0 / 737.0),
             top: size.height * (37.0 / 130.0),
@@ -64,7 +66,7 @@ class StyledSlider extends StatelessWidget {
                 thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 0.0),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 0.0),
               ),
-              child: Slider(min: min, max: max, divisions: divisions, value: value, onChanged: onChanged),
+              child: Slider(min: min, max: max, divisions: divisions, value: value, onChanged: onChanged, onChangeEnd: onChangeEnd),
             ),
           ),
         ],

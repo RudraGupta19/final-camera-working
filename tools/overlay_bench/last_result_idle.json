@@ -1,0 +1,1 @@
+﻿{"mode":"idle","frames":200,"unbatched":{"count":200,"meanMs":"3.10","p50Ms":3,"p95Ms":5,"p99Ms":6},"batched":{"count":200,"meanMs":"2.29","p50Ms":3,"p95Ms":4,"p99Ms":4}}

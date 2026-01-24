@@ -62,6 +62,11 @@ func (a *App) Start() error {
 	mux.HandleFunc("/api/app/boot", a.handleBoot)
 	mux.HandleFunc("/api/record/start", a.handleRecordStart)
 	mux.HandleFunc("/api/record/stop", a.handleRecordStop)
+	mux.HandleFunc("/api/camera/colors", a.handleCameraColors)
+	mux.HandleFunc("/api/camera/visuals", a.handleCameraVisuals)
+	mux.HandleFunc("/api/camera/white", a.handleCameraWhite)
+	mux.HandleFunc("/api/camera/exposure", a.handleCameraExposure)
+	mux.HandleFunc("/api/camera/rgb", a.handleCameraRGB)
 	mux.HandleFunc("/api/state", a.handleState)
 	mux.HandleFunc("/api/logs/events", a.handleLogsEvents)
 
@@ -147,7 +152,16 @@ func (a *App) handleBoot(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.events.Log("app_boot", nil)
-	_ = a.overlay.ensureBoot()
+	if err := a.overlay.ensureBoot(); err != nil {
+		a.setState(StateIDLE, "")
+		writeFail(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := a.overlay.Detach(); err != nil {
+		a.setState(StateIDLE, "")
+		writeFail(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	a.setState(StateIDLE, "")
 	writeOK(rw, map[string]any{"status": "ok"})
 }
@@ -162,7 +176,14 @@ func (a *App) handleRecordStart(rw http.ResponseWriter, r *http.Request) {
 		writeFail(rw, "invalid_state", http.StatusConflict)
 		return
 	}
-	_ = a.overlay.ensureBoot()
+	if err := a.overlay.ensureBoot(); err != nil {
+		writeFail(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := a.overlay.Attach(); err != nil {
+		writeFail(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	a.overlay.ShowREC()
 	s, err := a.rec.Start()
 	if err != nil {
@@ -186,11 +207,13 @@ func (a *App) handleRecordStop(rw http.ResponseWriter, r *http.Request) {
 	_, _, err := a.rec.Stop()
 	if err != nil {
 		a.overlay.ShowStoppedToast()
+		_ = a.overlay.Detach()
 		a.setState(StateSESSIONACTIVE, sid)
 		writeFail(rw, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	a.overlay.ShowStoppedToast()
+	_ = a.overlay.Detach()
 	a.setState(StateSESSIONACTIVE, sid)
 	writeOK(rw, map[string]any{"status": "ok", "sessionId": sid})
 }

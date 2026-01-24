@@ -4,9 +4,9 @@ class SettingsStore {
   SettingsStore._();
   static final SettingsStore instance = SettingsStore._();
 
-  final ValueNotifier<int> brightness = ValueNotifier<int>(50);
+  final ValueNotifier<int> brightness = ValueNotifier<int>(40);
   final ValueNotifier<double> zoom = ValueNotifier<double>(1.0);
-  final ValueNotifier<int> temperature = ValueNotifier<int>(5500);
+  final ValueNotifier<int> temperature = ValueNotifier<int>(6500);
 
   void setBrightness(int v) {
     brightness.value = v.clamp(0, 100);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../widgets/styled_slider.dart';
@@ -36,7 +37,9 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
     SettingsStore.instance.brightness.addListener(() {
       _brightness = SettingsStore.instance.brightness.value;
     });
-    Future.microtask(() => _kbFocus.requestFocus());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_kbFocus.hasFocus) _kbFocus.requestFocus();
+    });
   }
   Future<void> _ensureOverlayReady() async {
     if (_overlayReady) return;
@@ -79,7 +82,7 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
           (() async {
             await _ensureOverlayReady();
             await _direct.setBrightness(_brightness);
-            await _direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+            await _direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
             _direct.restartToastHide('brightness', 1500);
           })();
         }
@@ -97,7 +100,7 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
             _brightness = curB.clamp(0, 100).toInt();
           } catch (_) {}
           SettingsStore.instance.setBrightness(_brightness);
-          await _direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+          await _direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
           _direct.restartToastHide('brightness', 1500);
         })();
       } else {
@@ -116,7 +119,7 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
           (() async {
             await _ensureOverlayReady();
             await _direct.setBrightness(_brightness);
-            await _direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+            await _direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
             _direct.restartToastHide('brightness', 1500);
           })();
         }
@@ -135,10 +138,13 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
     return Scaffold(
       body: RawKeyboardListener(
         focusNode: _kbFocus,
+        autofocus: true,
         onKey: _onKey,
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onTapDown: (_) => _kbFocus.requestFocus(),
+          onTapDown: (_) {
+            if (!_kbFocus.hasFocus) _kbFocus.requestFocus();
+          },
           child: _DesignCanvas(
             child: Stack(
             children: [
@@ -196,12 +202,12 @@ class _PrimaryScreenState extends State<PrimaryScreen> {
                         label: 'Zoom',
                         sliderAsset: 'assets/icons/zoom_slider.svg',
                       ),
-                      _SliderRow(
+                      const _SliderRow(
                         label: 'Contrast',
                         sliderAsset: 'assets/icons/contrast_slider.svg',
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 294, vertical: 15),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 294, vertical: 15),
                         child: _LowLightButton(),
                       ),
                     ],
@@ -315,7 +321,7 @@ class _DesignCanvas extends StatelessWidget {
 class _SliderRow extends StatefulWidget {
   final String label;
   final String sliderAsset;
-  const _SliderRow({Key? key, required this.label, required this.sliderAsset}) : super(key: key);
+  const _SliderRow({super.key, required this.label, required this.sliderAsset});
   @override
   State<_SliderRow> createState() => _SliderRowState();
 }
@@ -333,6 +339,8 @@ class _SliderRowState extends State<_SliderRow> {
   ValueToastController? _contrastToast;
   int? _lastBrightnessShown;
   int? _lastContrastShown;
+  Timer? _sendTimer;
+  double? _pendingSend;
 
   @override
   void initState() {
@@ -393,7 +401,78 @@ class _SliderRowState extends State<_SliderRow> {
     _zoomToast?.dispose();
     _brightnessToast?.dispose();
     _contrastToast?.dispose();
+    _sendTimer?.cancel();
     super.dispose();
+  }
+
+  void _scheduleSend(double v) {
+    _pendingSend = v;
+    if (_sendTimer != null) return;
+    _sendTimer = Timer(const Duration(milliseconds: 40), () {
+      _sendTimer = null;
+      final x = _pendingSend;
+      _pendingSend = null;
+      if (x != null) _applyValue(x);
+      if (_pendingSend != null) _scheduleSend(_pendingSend!);
+    });
+  }
+
+  void _flushSend(double v) {
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    _pendingSend = null;
+    _applyValue(v);
+  }
+
+  void _applyValue(double v) {
+    _direct ??= DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
+    final d = _direct!;
+    final label = widget.label.toLowerCase();
+    if (label == 'zoom') {
+      if (_lastZoomSent == null || (v - _lastZoomSent!).abs() >= 0.03) {
+        _lastZoomSent = v;
+        d.setZoom(v);
+        SettingsStore.instance.setZoom(v);
+        _zoomToast?.onZoomChanged(v);
+      }
+    } else if (label == 'brightness') {
+      final val = v.round();
+      d.setBrightness(val);
+      SettingsStore.instance.setBrightness(val);
+      if (_brightnessToast != null) {
+        if ((_lastBrightnessShown ?? -1) != val) {
+          _lastBrightnessShown = val;
+          _brightnessToast!.onChangedNum(val);
+        } else {
+          _brightnessToast!.onUpdateNum(val);
+        }
+      }
+    } else if (label == 'contrast') {
+      final val = v.round();
+      d.setContrast(val);
+      if (_contrastToast != null) {
+        if ((_lastContrastShown ?? -1) != val) {
+          _lastContrastShown = val;
+          _contrastToast!.onChangedNum(val);
+        } else {
+          _contrastToast!.onUpdateNum(val);
+        }
+      }
+    } else if (label == 'sharpness') {
+      d.setSharpness(v);
+    } else if (label == 'saturation') {
+      d.setSaturation(v.round());
+    } else if (label == 'hue') {
+      d.setHue(v.round());
+    } else if (label == 'temperature') {
+      d.setTemperature(v.round());
+    } else if (label == 'red') {
+      d.setRedGain(v);
+    } else if (label == 'green') {
+      d.setGreenGain(v);
+    } else if (label == 'blue') {
+      d.setBlueGain(v);
+    }
   }
   @override
   Widget build(BuildContext context) {
@@ -435,54 +514,9 @@ class _SliderRowState extends State<_SliderRow> {
                 formatLabel: _format,
                 onChanged: (v) {
                   setState(() => _value = v);
-                  final d = _direct ?? DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
-                  final label = widget.label.toLowerCase();
-                  if (label == 'zoom') {
-                    if (_lastZoomSent == null || (v - _lastZoomSent!).abs() >= 0.03) {
-                      _lastZoomSent = v;
-                      d.setZoom(v);
-                      SettingsStore.instance.setZoom(v);
-                      _zoomToast?.onZoomChanged(v);
-                    }
-                  } else if (label == 'brightness') {
-                    final val = v.round();
-                    d.setBrightness(val);
-                    SettingsStore.instance.setBrightness(val);
-                    if (_brightnessToast != null) {
-                      if ((_lastBrightnessShown ?? -1) != val) {
-                        _lastBrightnessShown = val;
-                        _brightnessToast!.onChangedNum(val);
-                      } else {
-                        _brightnessToast!.onUpdateNum(val);
-                      }
-                    }
-                  } else if (label == 'contrast') {
-                    final val = v.round();
-                    d.setContrast(val);
-                    if (_contrastToast != null) {
-                      if ((_lastContrastShown ?? -1) != val) {
-                        _lastContrastShown = val;
-                        _contrastToast!.onChangedNum(val);
-                      } else {
-                        _contrastToast!.onUpdateNum(val);
-                      }
-                    }
-                  } else if (label == 'sharpness') {
-                    d.setSharpness(v);
-                  } else if (label == 'saturation') {
-                    d.setSaturation(v.round());
-                  } else if (label == 'hue') {
-                    d.setHue(v.round());
-                  } else if (label == 'temperature') {
-                    d.setTemperature(v.round());
-                  } else if (label == 'red') {
-                    d.setRedGain(v);
-                  } else if (label == 'green') {
-                    d.setGreenGain(v);
-                  } else if (label == 'blue') {
-                    d.setBlueGain(v);
-                  }
+                  _scheduleSend(v);
                 },
+                onChangeEnd: _flushSend,
               ),
             ),
           ),
@@ -496,7 +530,7 @@ class _SliderRowState extends State<_SliderRow> {
 }
 
 class _LowLightButton extends StatefulWidget {
-  const _LowLightButton({super.key});
+  const _LowLightButton();
   @override
   State<_LowLightButton> createState() => _LowLightButtonState();
 }

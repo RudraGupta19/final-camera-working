@@ -1,21 +1,27 @@
 class DefaultProfile {
-  static const double zoom = 1.0;
-  static const double sharpness = 1.0;
   static const Map<String, dynamic> colors = {
-    'brightness': 50,
+    'brightness': 40,
     'contrast': 50,
-    'saturation': 50,
-    'hue': 0,
+    'saturation': 60,
+    'gamma': 2.2,
   };
   static const Map<String, dynamic> exposure = {
-    'isAuto': true,
-    'lowLightGain': 1.0,
-    'lowLightGainLimits': [1.0, 2.5],
+    'shutter': 180,
+    'gain': 1.9,
+    'binning': 1,
+    'lowLightGain': 1.4,
   };
-  static const Map<String, dynamic> whiteBalance = {
-    'temperature': 5500,
+  static const Map<String, dynamic> exposureMode = {
+    'isAuto': false,
   };
-  static const double rgbGain = 1.00;
+  static const Map<String, dynamic> white = {
+    'temperature': 6500,
+  };
+  static const Map<String, dynamic> hdmiOut = {
+    'link': 'fhd',
+    'overlay': 'none',
+    'overlayMode': 'performance',
+  };
 }
 
 Future<Map<String, dynamic>?> loadPresetOverridesIfAny() async {

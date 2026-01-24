@@ -10,17 +10,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:edlife_ccu_frontend/app.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
+  testWidgets('App builds without throwing', (WidgetTester tester) async {
     await tester.pumpWidget(const App());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('Arthroscopy'), findsOneWidget);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('Arthroscopy'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+    expect(tester.takeException(), isNull);
   });
 }

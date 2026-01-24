@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +25,9 @@ class _HomeScreenState extends State<HomeScreen> {
   AppState _state = AppState.idle;
   late final DirectEcurl _direct;
   static bool _defaultsApplied = false;
+  int _serviceTapCount = 0;
+  Timer? _serviceTapReset;
+  static const String _servicePin = '2580';
   Map<String, dynamic>? _tryParseJson(String s) {
     try {
       return s.isNotEmpty ? (jsonDecode(s) as Map<String, dynamic>?) : null;
@@ -31,7 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
   String _defaultBaseUrl() {
-    return 'http://127.0.0.1:8083';
+    return 'http://127.0.0.1:8084';
   }
   String _defaultEcurlPath() {
     return r'C:\Lautrec\cv40\bin\ecurl.exe';
@@ -51,7 +56,10 @@ class _HomeScreenState extends State<HomeScreen> {
             final json = _tryParseJson(m);
             if (json != null && json['type'] == 'state_change') {
               final s = json['state']?.toString() ?? 'IDLE';
-              setState(() => _state = AppStateX.fromString(s));
+              final next = AppStateX.fromString(s);
+              if (next != _state) {
+                setState(() => _state = next);
+              }
             }
           } catch (_) {}
         }, onError: (_) {});
@@ -61,29 +69,179 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!_defaultsApplied) {
         // Apply only camera defaults; canvas/overlay handled by ensureBoot()
         try {
+          await _direct.postAny('cv40:/0/hdmi-out/0', DefaultProfile.hdmiOut);
           await _direct.postAny('cv40:/0/camera/0/colors', DefaultProfile.colors);
+          await _direct.postAny('cv40:/0/camera/0/white', DefaultProfile.white);
+          await _direct.postAny('cv40:/0/camera/0/exposure', DefaultProfile.exposureMode);
           await _direct.postAny('cv40:/0/camera/0/exposure', DefaultProfile.exposure);
-          await _direct.postAny('cv40:/0/camera/0/visuals', {
-            'zoom': DefaultProfile.zoom,
-            'sharpness': DefaultProfile.sharpness,
-          });
-          await _direct.postAny('cv40:/0/camera/0/white-balance', DefaultProfile.whiteBalance);
-          final rg = DefaultProfile.rgbGain.toStringAsFixed(2);
-          await _direct.postAny('cv40:/0/camera/0', {
-            'rgb_gains': [rg, rg, rg],
-          });
         } catch (_) {}
         _defaultsApplied = true;
       }
     });
   }
+
+  void _handleServiceTap() {
+    _serviceTapCount++;
+    _serviceTapReset?.cancel();
+    _serviceTapReset = Timer(const Duration(seconds: 1), () {
+      _serviceTapCount = 0;
+    });
+    if (_serviceTapCount >= 5) {
+      _serviceTapCount = 0;
+      _serviceTapReset?.cancel();
+      _serviceTapReset = null;
+      _showServicePinDialog();
+    }
+  }
+
+  ({String scriptPath, String exeDir})? _resolveKioskPaths() {
+    if (!Platform.isWindows) return null;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final inExeDir = File('$exeDir\\start_all.ps1');
+    if (inExeDir.existsSync()) {
+      return (scriptPath: inExeDir.path, exeDir: exeDir);
+    }
+    final parentDir = Directory(exeDir).parent.path;
+    final inParent = File('$parentDir\\start_all.ps1');
+    if (inParent.existsSync()) {
+      return (scriptPath: inParent.path, exeDir: exeDir);
+    }
+    return null;
+  }
+
+  Future<void> _setWindowsShell(String shellValue) async {
+    if (!Platform.isWindows) return;
+    await Process.run('reg', [
+      'add',
+      r'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon',
+      '/v',
+      'Shell',
+      '/t',
+      'REG_SZ',
+      '/d',
+      shellValue,
+      '/f',
+    ]);
+  }
+
+  Future<void> _logoff() async {
+    if (!Platform.isWindows) return;
+    await Process.run('shutdown', ['/l']);
+  }
+
+  Future<void> _enterServiceMode() async {
+    if (!Platform.isWindows) return;
+    await Process.start('explorer.exe', []);
+  }
+
+  Future<void> _exitServiceMode() async {
+    if (!Platform.isWindows) return;
+    await Process.run('taskkill', ['/F', '/IM', 'explorer.exe']);
+  }
+
+  Future<void> _enableKioskShell() async {
+    final paths = _resolveKioskPaths();
+    if (paths == null) return;
+    final shell = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${paths.scriptPath}" -NoBuild -Watchdog -RunBinary -ExeDir "${paths.exeDir}"';
+    await _setWindowsShell(shell);
+    await _logoff();
+  }
+
+  Future<void> _disableKioskShell() async {
+    await _setWindowsShell('explorer.exe');
+    await _logoff();
+  }
+
+  Future<void> _showServiceMenu() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Service Mode'),
+          content: const Text('Technician actions'),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _enterServiceMode();
+              },
+              child: const Text('Launch Explorer'),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _exitServiceMode();
+              },
+              child: const Text('Close Explorer'),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _enableKioskShell();
+              },
+              child: const Text('Enable Kiosk'),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _disableKioskShell();
+              },
+              child: const Text('Disable Kiosk'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _showServicePinDialog() async {
+    if (!Platform.isWindows) return;
+    if (!mounted) return;
+    final c = TextEditingController();
+    bool ok = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Service PIN'),
+          content: TextField(
+            controller: c,
+            autofocus: true,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onSubmitted: (_) => Navigator.of(ctx).pop(),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () {
+                ok = c.text.trim() == _servicePin;
+                Navigator.of(ctx).pop();
+              },
+              child: const Text('Enter'),
+            ),
+          ],
+        );
+      },
+    );
+    c.dispose();
+    if (!mounted) return;
+    if (ok) {
+      await _showServiceMenu();
+    }
+  }
   Future<void> _applyDefaultsOnStartup() async {
     try {
-      await _direct.post('cv40:/0/hdmi-out/0', {
-        'overlay': 'canvas/${_direct.canvasId}',
-        'osd': 'canvas/${_direct.canvasId}',
-        'overlayMode': 'performance',
-      });
+      await _direct.postAny('cv40:/0/hdmi-out/0', DefaultProfile.hdmiOut);
       final hdmi = await _direct.getJson(_direct.hdmiOutPath);
       final size = (hdmi['video'] is Map<String, dynamic>) ? (hdmi['video'] as Map<String, dynamic>)['size'] as List<dynamic>? : null;
       final w = (size != null && size.length >= 2) ? (size[0] as num).toInt() : 3840;
@@ -95,22 +253,16 @@ class _HomeScreenState extends State<HomeScreen> {
       });
 
       await _direct.postAny('cv40:/0/camera/0/colors', DefaultProfile.colors);
+      await _direct.postAny('cv40:/0/camera/0/white', DefaultProfile.white);
+      await _direct.postAny('cv40:/0/camera/0/exposure', DefaultProfile.exposureMode);
       await _direct.postAny('cv40:/0/camera/0/exposure', DefaultProfile.exposure);
-      await _direct.postAny('cv40:/0/camera/0/visuals', {
-        'zoom': DefaultProfile.zoom,
-        'sharpness': DefaultProfile.sharpness,
-      });
-      await _direct.postAny('cv40:/0/camera/0/white-balance', DefaultProfile.whiteBalance);
-      final rg = DefaultProfile.rgbGain.toStringAsFixed(2);
-      await _direct.postAny('cv40:/0/camera/0', {
-        'rgb_gains': [rg, rg, rg],
-      });
 
     } catch (_) {}
   }
   @override
   void dispose() {
     _ws?.sink.close();
+    _serviceTapReset?.cancel();
     super.dispose();
   }
   @override
@@ -125,17 +277,20 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Container(
-                    width: 824.89,
-                    height: 113.83,
-                    padding: const EdgeInsets.fromLTRB(36.8125, 8.234375, 67.328125, 8.234375),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text('Arthroscopy', style: Theme.of(context).textTheme.displayLarge),
-                        const SizedBox(width: 14.046875),
-                        SvgPicture.asset('assets/icons/pencil.svg', width: 72.66, height: 72.66),
-                      ],
+                  GestureDetector(
+                    onTap: _handleServiceTap,
+                    child: Container(
+                      width: 824.89,
+                      height: 113.83,
+                      padding: const EdgeInsets.fromLTRB(36.8125, 8.234375, 67.328125, 8.234375),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text('Arthroscopy', style: Theme.of(context).textTheme.displayLarge),
+                          const SizedBox(width: 14.046875),
+                          SvgPicture.asset('assets/icons/pencil.svg', width: 72.66, height: 72.66),
+                        ],
+                      ),
                     ),
                   ),
                   Container(
@@ -438,7 +593,9 @@ class _FigmaButtonsRowState extends State<_FigmaButtonsRow> {
   void initState() {
     super.initState();
     _expanded = widget.direct.isRecording;
-    Future.microtask(() => _kbFocus.requestFocus());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_kbFocus.hasFocus) _kbFocus.requestFocus();
+    });
     SettingsStore.instance.zoom.addListener(() {
       _zoom = SettingsStore.instance.zoom.value;
     });
@@ -476,10 +633,13 @@ class _FigmaButtonsRowState extends State<_FigmaButtonsRow> {
     const horizontalPadding = 46.015625;
     return RawKeyboardListener(
       focusNode: _kbFocus,
+      autofocus: true,
       onKey: _onKey,
       child: GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onTapDown: (_) => _kbFocus.requestFocus(),
+      onTapDown: (_) {
+        if (!_kbFocus.hasFocus) _kbFocus.requestFocus();
+      },
       child: SizedBox(
       width: 992,
       height: 630,
@@ -652,7 +812,7 @@ class _FigmaButtonsRowState extends State<_FigmaButtonsRow> {
             await _ensureOverlayReady();
             await widget.direct.setBrightness(_brightness);
             SettingsStore.instance.setBrightness(_brightness);
-            await widget.direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+            await widget.direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
             widget.direct.restartToastHide('brightness', 1500);
           })();
         }
@@ -670,7 +830,7 @@ class _FigmaButtonsRowState extends State<_FigmaButtonsRow> {
             _brightness = curB.clamp(0, 100).toInt();
           } catch (_) {}
           SettingsStore.instance.setBrightness(_brightness);
-          await widget.direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+          await widget.direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
           widget.direct.restartToastHide('brightness', 1500);
         })();
       } else {
@@ -689,7 +849,7 @@ class _FigmaButtonsRowState extends State<_FigmaButtonsRow> {
             await _ensureOverlayReady();
             await widget.direct.setBrightness(_brightness);
             SettingsStore.instance.setBrightness(_brightness);
-            await widget.direct.showOwnerToast('brightness', 'Brightness:', '${_brightness}%');
+            await widget.direct.showOwnerToast('brightness', 'Brightness:', '$_brightness%');
             widget.direct.restartToastHide('brightness', 1500);
           })();
         }

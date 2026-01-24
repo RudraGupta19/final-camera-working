@@ -9,7 +9,13 @@ class _RunResult {
   final String out;
   final String err;
   _RunResult(this.exitCode, this.out, this.err);
-  String get combined => (out + '\n' + err).trim();
+  String get combined => ('$out\n$err').trim();
+}
+
+class _LatestSlot {
+  Future<void> Function()? action;
+  bool scheduled = false;
+  final List<Completer<void>> waiters = [];
 }
 
 class DirectEcurl {
@@ -19,19 +25,26 @@ class DirectEcurl {
   final int canvasId;
   final double framerate;
   Process? _proc;
-  String? _pendingColorField;
-  String? _pendingColorVal;
-  bool _colorBusy = false;
   bool rampColorEnabled = true;
   int rampThreshold = 8;
   final Map<String, int> _lastColorVal = {};
   String? _toastOwner;
   Timer? _toastHide;
   final SerialQueue _overlayQ = SerialQueue();
+  final SerialQueue _cmdQ = SerialQueue();
+  final Map<String, _LatestSlot> _latest = {};
+  int? lastLocalRequestMs;
+  int? lastEcurlRequestMs;
   int _toastGen = 0;
   Timer? _topLeftHide;
   Timer? _lane1Hide;
   Timer? _lane2Hide;
+  bool _overlayAttached = false;
+  bool _settingVisible = false;
+  bool _topLeftVisible = false;
+  bool _lane1Visible = false;
+  bool _lane2Visible = false;
+  bool _recVisible = false;
   DateTime? _recStartedAt;
   String? _recDir;
   String? _directRecPath;
@@ -42,23 +55,93 @@ class DirectEcurl {
   bool get isPaused => _recPaused;
   DirectEcurl(this.ecurlPath, {this.hdmiOutPath = 'cv40:/0/hdmi-out/0', this.canvasId = 0, this.framerate = 59.94, this.bridgeBaseUrl = 'http://127.0.0.1:8083'});
 
+  void _scheduleLatestDrain(String key, _LatestSlot slot) {
+    if (slot.scheduled) return;
+    slot.scheduled = true;
+    _cmdQ.enqueue(() async {
+      while (true) {
+        final a = slot.action;
+        if (a == null) break;
+        slot.action = null;
+        await a();
+      }
+      final toComplete = List<Completer<void>>.from(slot.waiters);
+      slot.waiters.clear();
+      for (final w in toComplete) {
+        if (!w.isCompleted) w.complete();
+      }
+      slot.scheduled = false;
+      if (slot.action != null || slot.waiters.isNotEmpty) {
+        _scheduleLatestDrain(key, slot);
+      }
+    });
+  }
+
+  Future<void> _enqueueLatest(String key, Future<void> Function() action) {
+    final slot = _latest.putIfAbsent(key, () => _LatestSlot());
+    slot.action = action;
+    final c = Completer<void>();
+    slot.waiters.add(c);
+    _scheduleLatestDrain(key, slot);
+    return c.future;
+  }
+
+  Future<bool> _postLocalJson(String path, Map<String, dynamic> body) async {
+    try {
+      final sw = Stopwatch()..start();
+      final uri = Uri.parse('$bridgeBaseUrl$path');
+      final r = await http
+          .post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
+          .timeout(const Duration(milliseconds: 800));
+      sw.stop();
+      lastLocalRequestMs = sw.elapsedMilliseconds;
+      return r.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> ensureBoot() async {
     final info = await _getHdmiInfo();
     final size = info['video'] is Map<String, dynamic>
         ? (info['video'] as Map<String, dynamic>)['size'] as List<dynamic>?
         : null;
-    final w = (size != null && size.length >= 2) ? (size[0] as num).toInt() : 3840;
-    final h = (size != null && size.length >= 2) ? (size[1] as num).toInt() : 2160;
+    int w = (size != null && size.length >= 2) ? (size[0] as num).toInt() : 3840;
+    int h = (size != null && size.length >= 2) ? (size[1] as num).toInt() : 2160;
+    if (w <= 0 || h <= 0) {
+      w = 3840;
+      h = 2160;
+    }
     final canvasPath = 'cv40:/canvas/$canvasId';
     final ok1 = await _run(['post', '$canvasPath/init', '-d', 'size=$w,$h', '-d', 'framerate=${framerate.toStringAsFixed(2)}', '-d', 'color=0,0,0,0']);
-    if (!ok1) {
-      await _run(['post', '$canvasPath/op', '-d', 'op=clear', '-d', 'color=0,0,0,0']);
-    }
+    final ok2 = ok1 || await _run(['post', '$canvasPath/op', '-d', 'op=clear', '-d', 'color=0,0,0,0']);
+    return ok2;
+  }
+
+  Future<void> ensureOverlayNone() async {
+    _overlayAttached = false;
+    await _run(['post', hdmiOutPath, '-d', 'overlay=none']);
+  }
+
+  Future<void> _ensureOverlayAttached() async {
+    if (_overlayAttached) return;
+    final ok = await ensureBoot();
+    if (!ok) return;
+    await _run(['post', 'cv40:/canvas/$canvasId/op', '-d', 'op=clear', '-d', 'color=0,0,0,0']);
     await _run(['post', hdmiOutPath, '-d', 'overlayMode=performance']);
     await _run(['post', hdmiOutPath, '-d', 'overlay=canvas/$canvasId']);
-    // Optional: ignore OSD attach result
-    await _run(['post', hdmiOutPath, '-d', 'osd=canvas/$canvasId']);
-    return true;
+    _overlayAttached = true;
+  }
+
+  Future<void> _maybeDetachOverlay() async {
+    if (isRecording) return;
+    if (_recVisible) return;
+    if (_settingVisible) return;
+    if (_topLeftVisible) return;
+    if (_lane1Visible) return;
+    if (_lane2Visible) return;
+    if (!_overlayAttached) return;
+    await ensureOverlayNone();
   }
 
   Future<void> clear() async {
@@ -67,17 +150,24 @@ class DirectEcurl {
   }
 
   Future<void> showREC() async {
+    _recVisible = true;
+    await _ensureOverlayAttached();
     final canvasPath = 'cv40:/canvas/$canvasId';
     await _run(['post', '$canvasPath/op', '-d', 'op=clear', '-d', 'position=40,24', '-d', 'size=220,90', '-d', 'color=0,0,0,0']);
     await _run(['post', '$canvasPath/ellipse', '-d', 'position=48,48', '-d', 'size=24,24', '-d', 'fill=255,0,0,255']);
     await _run(['post', '$canvasPath/text', '-d', 'text=REC', '-d', 'position=80,34', '-d', 'size=180,60', '-d', 'align=top-left', '-d', 'fontSize=36', '-d', 'color=255,0,0,255', '-d', 'bold=true']);
   }
   Future<void> hideREC() async {
+    _recVisible = false;
     final canvasPath = 'cv40:/canvas/$canvasId';
     await _run(['post', '$canvasPath/op', '-d', 'op=clear', '-d', 'position=40,24', '-d', 'size=220,90', '-d', 'color=0,0,0,0']);
+    await _maybeDetachOverlay();
   }
 
   Future<void> canvasOp(String op, Map<String, String> d) async {
+    if (op != 'clear') {
+      await _ensureOverlayAttached();
+    }
     final canvasPath = 'cv40:/canvas/$canvasId/op';
     final args = <String>['post', canvasPath, '-d', 'op=$op'];
     d.forEach((k, v) {
@@ -87,7 +177,7 @@ class DirectEcurl {
   }
 
   Future<void> drawZoomToast(double shown) async {
-    final label = 'Zoom:';
+    const label = 'Zoom:';
     final val = '${shown.toStringAsFixed(1)}x';
     await canvasOp('clear', {
       'position': '100,1888',
@@ -149,6 +239,7 @@ class DirectEcurl {
 
   // Generic single-area setting toast (shared position with Zoom toast)
   Future<void> drawSettingToast(String label, String value) async {
+    _settingVisible = true;
     await canvasOp('clear', {
       'position': '100,1888',
       'size': '960,240',
@@ -204,6 +295,8 @@ class DirectEcurl {
       'size': '960,240',
       'color': '0,0,0,0',
     });
+    _settingVisible = false;
+    await _maybeDetachOverlay();
   }
 
   Future<void> showOwnerToast(String owner, String label, String value) async {
@@ -255,13 +348,22 @@ class DirectEcurl {
     if (z < 1.0) z = 1.0;
     if (z > 4.0) z = 4.0;
     final s = z.toStringAsFixed(2);
-    final ok = await _run(['post', 'cv40:/0/camera/0/visuals', '-d', 'zoom=$s']);
-    if (!ok) {
-      await _run(['post', 'cv40:/0/camera/0', '-d', 'visuals.zoom=$s']);
-    }
+    await _enqueueLatest('visuals.zoom', () async {
+      final okLocal = await _postLocalJson('/api/camera/visuals', {'zoom': z});
+      if (okLocal) return;
+      final ok = await _run(['post', 'cv40:/0/camera/0/visuals', '-d', 'zoom=$s']);
+      if (!ok) {
+        await _run(['post', 'cv40:/0/camera/0', '-d', 'visuals.zoom=$s']);
+      }
+    });
   }
   Future<void> setSharpness(double v) async {
-    await _run(['post', 'cv40:/0/camera/0/visuals', '-d', 'sharpness=${v.toStringAsFixed(2)}']);
+    final s = v.toStringAsFixed(2);
+    await _enqueueLatest('visuals.sharpness', () async {
+      final okLocal = await _postLocalJson('/api/camera/visuals', {'sharpness': v});
+      if (okLocal) return;
+      await _run(['post', 'cv40:/0/camera/0/visuals', '-d', 'sharpness=$s']);
+    });
   }
   Future<void> setBrightness(int v) async {
     await _postColor('brightness', v.toString());
@@ -276,7 +378,11 @@ class DirectEcurl {
     await _postColor('hue', v.toString());
   }
   Future<void> setTemperature(int k) async {
-    await postAny('cv40:/0/camera/0/white', {'temperature': k});
+    await _enqueueLatest('white.temperature', () async {
+      final okLocal = await _postLocalJson('/api/camera/white', {'temperature': k});
+      if (okLocal) return;
+      await _run(['post', 'cv40:/0/camera/0/white', '-d', 'temperature=$k']);
+    });
   }
   Future<void> setRedGain(double v) async {
     final white = await getJson('cv40:/0/camera/0/white');
@@ -298,31 +404,32 @@ class DirectEcurl {
   }
   Future<void> setRgbGain(double v) async {
     final s = v.toStringAsFixed(2);
-    await _run(['post', 'cv40:/0/camera/0', '-d', 'rgb_gains=[$s,$s,$s]']);
+    await _enqueueLatest('rgb_gains', () async {
+      final okLocal = await _postLocalJson('/api/camera/rgb', {'gain': v});
+      if (okLocal) return;
+      await _run(['post', 'cv40:/0/camera/0', '-d', 'rgb_gains=[$s,$s,$s]']);
+    });
   }
 
   Future<void> _postColor(String field, String val) async {
-    _pendingColorField = field;
-    _pendingColorVal = val;
-    if (_colorBusy) return;
-    _colorBusy = true;
-    while (_pendingColorField != null) {
-      final f = _pendingColorField!;
-      final v = _pendingColorVal!;
-      _pendingColorField = null;
-      _pendingColorVal = null;
-      final int newVal = int.tryParse(v) ?? 0;
-      final int last = _lastColorVal[f] ?? newVal;
+    final int newVal = int.tryParse(val) ?? 0;
+    await _enqueueLatest('colors.$field', () async {
+      final int last = _lastColorVal[field] ?? newVal;
       final int diff = newVal - last;
       if (rampColorEnabled && diff.abs() > rampThreshold) {
         final int mid = last + (diff ~/ 2);
-        await _run(['post', 'cv40:/0/camera/0/colors', '-d', '$f=$mid']);
-        _lastColorVal[f] = mid;
+        final okLocalMid = await _postLocalJson('/api/camera/colors', {field: mid});
+        if (!okLocalMid) {
+          await _run(['post', 'cv40:/0/camera/0/colors', '-d', '$field=$mid']);
+        }
+        _lastColorVal[field] = mid;
       }
-      await _run(['post', 'cv40:/0/camera/0/colors', '-d', '$f=$newVal']);
-      _lastColorVal[f] = newVal;
-    }
-    _colorBusy = false;
+      final okLocal = await _postLocalJson('/api/camera/colors', {field: newVal});
+      if (!okLocal) {
+        await _run(['post', 'cv40:/0/camera/0/colors', '-d', '$field=$newVal']);
+      }
+      _lastColorVal[field] = newVal;
+    });
   }
 
   Future<Map<String, dynamic>> _getHdmiInfo() async {
@@ -396,6 +503,7 @@ class DirectEcurl {
   }
 
   Future<void> drawTopLeftToastGreen(String text) async {
+    _topLeftVisible = true;
     await canvasOp('clear', {
       'position': '100,120',
       'size': '960,180',
@@ -418,6 +526,7 @@ class DirectEcurl {
     });
   }
   Future<void> drawTopLeftToastNeutral(String text) async {
+    _topLeftVisible = true;
     await canvasOp('clear', {
       'position': '100,120',
       'size': '960,180',
@@ -445,6 +554,8 @@ class DirectEcurl {
       'size': '960,180',
       'color': '0,0,0,0',
     });
+    _topLeftVisible = false;
+    await _maybeDetachOverlay();
   }
   void restartTopLeftToastHide(int ms) {
     _topLeftHide?.cancel();
@@ -455,6 +566,7 @@ class DirectEcurl {
 
   // Lane 1 (top-left, first row) for recording status
   Future<void> drawTopLeftLane1Neutral(String text) async {
+    _lane1Visible = true;
     await canvasOp('clear', {
       'position': '100,120',
       'size': '960,140',
@@ -477,6 +589,7 @@ class DirectEcurl {
     });
   }
   Future<void> drawTopLeftLane1Red(String text) async {
+    _lane1Visible = true;
     await canvasOp('clear', {
       'position': '100,120',
       'size': '960,140',
@@ -504,10 +617,13 @@ class DirectEcurl {
       'size': '960,140',
       'color': '0,0,0,0',
     });
+    _lane1Visible = false;
+    await _maybeDetachOverlay();
   }
 
   // Lane 2 (top-left, second row) for photo/copy messages
   Future<void> drawTopLeftLane2Neutral(String text) async {
+    _lane2Visible = true;
     await canvasOp('clear', {
       'position': '100,270',
       'size': '960,140',
@@ -530,6 +646,7 @@ class DirectEcurl {
     });
   }
   Future<void> drawTopLeftLane2Green(String text) async {
+    _lane2Visible = true;
     await canvasOp('clear', {
       'position': '100,270',
       'size': '960,140',
@@ -557,6 +674,8 @@ class DirectEcurl {
       'size': '960,140',
       'color': '0,0,0,0',
     });
+    _lane2Visible = false;
+    await _maybeDetachOverlay();
   }
   void restartLane2Hide(int ms) {
     _lane2Hide?.cancel();
@@ -612,7 +731,7 @@ class DirectEcurl {
           .toList();
       if (letters.isEmpty) return null;
       final letter = letters.first;
-      return '$letter:\\Enciris\\Photos';
+      return '$letter:\\Absolute Medical Devices\\camera';
     } catch (_) {
       return null;
     }
@@ -645,7 +764,7 @@ class DirectEcurl {
           .toList();
       if (letters.isEmpty) return null;
       final letter = letters.first;
-      return '$letter:\\Enciris\\Videos';
+      return '$letter:\\Absolute Medical Devices\\video';
     } catch (_) {
       return null;
     }
@@ -766,7 +885,12 @@ class DirectEcurl {
   }
 
   Future<void> setLowLightGain(double v) async {
-    await _run(['post', 'cv40:/0/camera/0/exposure', '-d', 'lowLightGain=${v.toStringAsFixed(2)}']);
+    final s = v.toStringAsFixed(2);
+    await _enqueueLatest('exposure.lowLightGain', () async {
+      final okLocal = await _postLocalJson('/api/camera/exposure', {'lowLightGain': v});
+      if (okLocal) return;
+      await _run(['post', 'cv40:/0/camera/0/exposure', '-d', 'lowLightGain=$s']);
+    });
   }
 
   Future<void> showMessageToast(String text) async {
@@ -794,7 +918,10 @@ class DirectEcurl {
 
   Future<bool> _run(List<String> args) async {
     try {
-      final p = await Process.run(ecurlPath, args, runInShell: true);
+      final sw = Stopwatch()..start();
+      final p = await Process.run(ecurlPath, args, runInShell: false);
+      sw.stop();
+      lastEcurlRequestMs = sw.elapsedMilliseconds;
       return p.exitCode == 0;
     } catch (_) {
       return false;
@@ -803,7 +930,7 @@ class DirectEcurl {
 
   Future<String> _runOut(List<String> args) async {
     try {
-      final p = await Process.run(ecurlPath, args, runInShell: true);
+      final p = await Process.run(ecurlPath, args, runInShell: false);
       final out = (p.stdout is String) ? (p.stdout as String) : p.stdout.toString();
       if (out.isNotEmpty) return out;
       // Even on error, some CV40 commands print JSON to stdout; ensure we return something
@@ -836,7 +963,7 @@ class DirectEcurl {
 
   Future<_RunResult> _runAll(List<String> args) async {
     try {
-      final p = await Process.run(ecurlPath, args, runInShell: true);
+      final p = await Process.run(ecurlPath, args, runInShell: false);
       final out = (p.stdout ?? '').toString();
       final err = (p.stderr ?? '').toString();
       return _RunResult(p.exitCode, out, err);

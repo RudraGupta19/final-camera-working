@@ -1,10 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../widgets/styled_slider.dart';
 import '../../services/ecurl_direct.dart';
 import '../../services/value_toast_controller.dart';
 import '../../services/settings_store.dart';
-import '../../services/ecurl_direct.dart';
 import 'package:go_router/go_router.dart';
 
 class ColourScreen extends StatelessWidget {
@@ -183,6 +183,8 @@ class _SliderRowState extends State<_SliderRow> {
   late String Function(double) _format;
   DirectEcurl? _direct;
   ValueToastController? _toast;
+  Timer? _sendTimer;
+  double? _pendingSend;
   @override
   void initState() {
     super.initState();
@@ -192,7 +194,7 @@ class _SliderRowState extends State<_SliderRow> {
       _max = 200;
       _divisions = 200;
       _format = (v) => '${v.round()}%';
-      _value = 100;
+      _value = 60;
       _direct = DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
       _toast = ValueToastController(direct: _direct!, kind: 'brightness', labelText: 'Saturation:', format: (num v) => '${v.round()}%');
     } else if (label == 'hue') {
@@ -220,6 +222,51 @@ class _SliderRowState extends State<_SliderRow> {
       _divisions = 100;
       _format = (v) => v.round().toString();
       _value = 50;
+    }
+  }
+  @override
+  void dispose() {
+    _toast?.dispose();
+    _sendTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleSend(double v) {
+    _pendingSend = v;
+    if (_sendTimer != null) return;
+    _sendTimer = Timer(const Duration(milliseconds: 40), () {
+      _sendTimer = null;
+      final x = _pendingSend;
+      _pendingSend = null;
+      if (x != null) _applyValue(x);
+      if (_pendingSend != null) _scheduleSend(_pendingSend!);
+    });
+  }
+
+  void _flushSend(double v) {
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    _pendingSend = null;
+    _applyValue(v);
+  }
+
+  void _applyValue(double v) {
+    _direct ??= DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
+    final d = _direct!;
+    final label = widget.label.toLowerCase();
+    if (label == 'saturation') {
+      final val = v.round();
+      d.setSaturation(val);
+      _toast?.onChangedNum(val);
+    } else if (label == 'hue') {
+      final val = v.round();
+      d.setHue(val);
+      _toast?.onChangedNum(val);
+    } else if (label == 'temperature') {
+      final val = v.round();
+      d.setTemperature(val);
+      SettingsStore.instance.setTemperature(val);
+      _toast?.onChangedNum(val);
     }
   }
   @override
@@ -262,23 +309,9 @@ class _SliderRowState extends State<_SliderRow> {
                 formatLabel: _format,
                 onChanged: (v) {
                   setState(() => _value = v);
-                  final d = _direct ?? DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
-                  final label = widget.label.toLowerCase();
-                  if (label == 'saturation') {
-                    final val = v.round();
-                    d.setSaturation(val);
-                    _toast?.onChangedNum(val);
-                  } else if (label == 'hue') {
-                    final val = v.round();
-                    d.setHue(val);
-                    _toast?.onChangedNum(val);
-                  } else if (label == 'temperature') {
-                    final val = v.round();
-                    d.setTemperature(val);
-                    SettingsStore.instance.setTemperature(val);
-                    _toast?.onChangedNum(val);
-                  }
+                  _scheduleSend(v);
                 },
+                onChangeEnd: _flushSend,
               ),
             ),
           ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../widgets/styled_slider.dart';
@@ -180,6 +181,8 @@ class _SliderRowState extends State<_SliderRow> {
   late String Function(double) _format;
   DirectEcurl? _direct;
   ValueToastController? _toast;
+  Timer? _sendTimer;
+  double? _pendingSend;
   @override
   void initState() {
     super.initState();
@@ -202,6 +205,45 @@ class _SliderRowState extends State<_SliderRow> {
       _divisions = 100;
       _format = (v) => v.round().toString();
       _value = 50;
+    }
+  }
+  @override
+  void dispose() {
+    _toast?.dispose();
+    _sendTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleSend(double v) {
+    _pendingSend = v;
+    if (_sendTimer != null) return;
+    _sendTimer = Timer(const Duration(milliseconds: 40), () {
+      _sendTimer = null;
+      final x = _pendingSend;
+      _pendingSend = null;
+      if (x != null) _applyValue(x);
+      if (_pendingSend != null) _scheduleSend(_pendingSend!);
+    });
+  }
+
+  void _flushSend(double v) {
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    _pendingSend = null;
+    _applyValue(v);
+  }
+
+  void _applyValue(double v) {
+    _direct ??= DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
+    final label = widget.label.toLowerCase();
+    if (label == 'sharpness') {
+      _direct!.setSharpness(v);
+      _toast ??= ValueToastController(direct: _direct!, kind: 'contrast', labelText: 'Sharpness:', format: (num x) => '${x.toStringAsFixed(2)}x');
+      _toast!.onChangedNum(v);
+    } else if (label == 'rgb') {
+      _direct!.setRgbGain(v);
+      _toast ??= ValueToastController(direct: _direct!, kind: 'contrast', labelText: 'RGB:', format: (num x) => '${x.toStringAsFixed(2)}x');
+      _toast!.onChangedNum(v);
     }
   }
   @override
@@ -244,18 +286,9 @@ class _SliderRowState extends State<_SliderRow> {
                 formatLabel: _format,
                 onChanged: (v) {
                   setState(() => _value = v);
-                  _direct ??= DirectEcurl(r'C:\Lautrec\cv40\bin\ecurl.exe');
-                  final label = widget.label.toLowerCase();
-                  if (label == 'sharpness') {
-                    _direct!.setSharpness(v);
-                    _toast ??= ValueToastController(direct: _direct!, kind: 'contrast', labelText: 'Sharpness:', format: (num x) => '${x.toStringAsFixed(2)}x');
-                    _toast!.onChangedNum(v);
-                  } else if (label == 'rgb') {
-                    _direct!.setRgbGain(v);
-                    _toast ??= ValueToastController(direct: _direct!, kind: 'contrast', labelText: 'RGB:', format: (num x) => '${x.toStringAsFixed(2)}x');
-                    _toast!.onChangedNum(v);
-                  }
+                  _scheduleSend(v);
                 },
+                onChangeEnd: _flushSend,
               ),
             ),
           ),
